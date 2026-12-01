@@ -19,6 +19,7 @@ M.RejectionReason = {
   NOT_LONG_SENTENCE_CANDIDATE = "not_long_sentence_candidate",
   INVALID_LONG_SENTENCE_REWRITE = "invalid_long_sentence_rewrite",
   REWRITE_RETRY_FAILED = "rewrite_retry_failed",
+  DUPLICATE_REWRITE = "duplicate_rewrite",
 }
 
 local categories = {
@@ -217,7 +218,7 @@ end
 
 -- Return deterministic candidates whose first rewrite attempt was rejected
 -- for a reason that a bounded focused retry can plausibly repair.
-function M.retry_candidates(rejected, chunk)
+function M.retry_candidates(rejected, chunk, accepted)
   local selected = {}
   local seen = {}
   for index, rejection in ipairs(rejected or {}) do
@@ -229,6 +230,14 @@ function M.retry_candidates(rejected, chunk)
       if candidate then
         local key = candidate.source_start_byte .. ":"
           .. candidate.source_end_byte
+        for _, valid in ipairs(accepted or {}) do
+          if valid.category == "long_sentence"
+            and valid.source_start_byte == candidate.source_start_byte
+            and valid.source_end_byte == candidate.source_end_byte
+          then
+            seen[key] = true
+          end
+        end
         if not seen[key] then
           seen[key] = true
           selected[#selected + 1] = {
@@ -255,11 +264,20 @@ end
 
 function M.validate_findings(findings, chunk, options)
   local result = { valid = {}, rejected = {} }
+  local seen_rewrites = {}
   for _, finding in ipairs(findings) do
     local valid, reason = M.validate_finding(finding, chunk, options)
     if valid then
-      result.valid[#result.valid + 1] = valid
-    else
+      local key = valid.category == "long_sentence"
+        and valid.source_start_byte .. ":" .. valid.source_end_byte
+      if key and seen_rewrites[key] then
+        reason = M.RejectionReason.DUPLICATE_REWRITE
+      else
+        result.valid[#result.valid + 1] = valid
+        if key then seen_rewrites[key] = true end
+      end
+    end
+    if not valid or reason then
       result.rejected[#result.rejected + 1] = {
         finding = finding,
         reason = reason,

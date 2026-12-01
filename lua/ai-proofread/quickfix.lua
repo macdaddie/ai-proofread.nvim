@@ -10,6 +10,16 @@ local configured = {
 }
 local visual_apply_mapping
 local current_id
+local mapped_buffers = {}
+
+local function remove_mapping(buffer, mode, lhs, description)
+  for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(buffer, mode)) do
+    if mapping.lhs == lhs and mapping.desc == description then
+      vim.keymap.del(mode, lhs, { buffer = buffer })
+      break
+    end
+  end
+end
 
 local function quickfix_window()
   for _, window in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -119,25 +129,51 @@ local function configure_window(window)
   end
 
   local buffer = vim.api.nvim_win_get_buf(window)
+  local previous = mapped_buffers[buffer] or {}
+  local mapping = current_id() and visual_apply_mapping or nil
+  if previous.visual and previous.visual ~= mapping then
+    remove_mapping(
+      buffer, "x", previous.visual, "Apply selected AI Proofread findings"
+    )
+  end
+  if not current_id() then
+    if previous.normal then
+      remove_mapping(buffer, "n", "<CR>", "Preview AI Proofread finding")
+    end
+    mapped_buffers[buffer] = nil
+    return
+  end
   vim.keymap.set("n", "<CR>", select_current, {
     buffer = buffer,
     desc = "Preview AI Proofread finding",
     silent = true,
   })
-  if type(visual_apply_mapping) == "string"
-    and visual_apply_mapping ~= ""
+  if type(mapping) == "string"
+    and mapping ~= ""
   then
-    vim.keymap.set("x", visual_apply_mapping, ":AIProofreadApply<CR>", {
+    vim.keymap.set("x", mapping, ":AIProofreadApply<CR>", {
       buffer = buffer,
       desc = "Apply selected AI Proofread findings",
       silent = true,
     })
   end
+  mapped_buffers[buffer] = { normal = true, visual = mapping }
 end
 
 function M.setup(config, apply_mapping)
   configured = vim.tbl_extend("force", configured, config or {})
+  for buffer, previous in pairs(mapped_buffers) do
+    if not vim.api.nvim_buf_is_valid(buffer) then
+      mapped_buffers[buffer] = nil
+    elseif previous.visual and previous.visual ~= apply_mapping then
+      remove_mapping(
+        buffer, "x", previous.visual, "Apply selected AI Proofread findings"
+      )
+      previous.visual = nil
+    end
+  end
   visual_apply_mapping = apply_mapping
+  configure_window(quickfix_window())
 
   local group = vim.api.nvim_create_augroup(
     "AIProofreadQuickfix",
@@ -148,7 +184,7 @@ function M.setup(config, apply_mapping)
     pattern = "qf",
     callback = function(args)
       vim.schedule(function()
-        if vim.api.nvim_buf_is_valid(args.buf) and current_id() then
+        if vim.api.nvim_buf_is_valid(args.buf) then
           configure_window(quickfix_window())
         end
       end)
@@ -157,7 +193,7 @@ function M.setup(config, apply_mapping)
   vim.api.nvim_create_autocmd("BufWinEnter", {
     group = group,
     callback = function(args)
-      if vim.bo[args.buf].filetype == "qf" and current_id() then
+      if vim.bo[args.buf].filetype == "qf" then
         configure_window(quickfix_window())
       end
     end,
@@ -235,6 +271,28 @@ current_id = function()
     return nil
   end
   return list.id
+end
+
+function M.begin(review)
+  review.quickfix_anchor = vim.fn.getqflist({ id = 0, changedtick = 0 })
+end
+
+function M.owns(review)
+  local list = vim.fn.getqflist({
+    id = 0,
+    changedtick = 0,
+    title = 1,
+    context = 1,
+  })
+  if review.quickfix_id then
+    return list.id == review.quickfix_id
+      and list.title == "AI Proofread"
+      and type(list.context) == "table"
+      and list.context.review_id == review.id
+  end
+  return review.quickfix_anchor
+    and list.id == review.quickfix_anchor.id
+    and list.changedtick == review.quickfix_anchor.changedtick
 end
 
 local function create(review)

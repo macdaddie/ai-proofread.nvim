@@ -5,8 +5,8 @@
 :sectnums:
 :icons: font
 :source-highlighter: rouge
-:revnumber: 0.18
-:revdate: 2026-11-25
+:revnumber: 0.19
+:revdate: 2026-12-01
 
 == Architecture Overview
 
@@ -44,6 +44,8 @@ The implemented plugin provides:
   bulk-application and ignore commands.
 * Asynchronous, sequential requests to the selected backend.
 * Selectable native Apple `fm` and local Ollama adapters.
+* Local British English spelling candidates for native `fm`,
+  excluded from apply-all with its grammar and punctuation.
 * Optional asynchronous Ollama model preload during setup.
 * A packaged three-category JSON Schema.
 * Plain text, Markdown and AsciiDoc adapters.
@@ -177,6 +179,7 @@ ai-proofread.nvim/
 │       ├── health.lua
 │       ├── ollama.lua
 │       ├── fm.lua
+│       ├── spelling.lua
 │       ├── fm_response_schema.json
 │       ├── prompt.lua
 │       ├── schema.lua
@@ -191,13 +194,12 @@ ai-proofread.nvim/
 ├── tests/
 │   ├── minimal_init.lua
 │   ├── run.lua
-│   ├── fixtures/
-│   └── benchmark/
+│   ├── fm_benchmark.lua
+│   └── fixtures/
 ├── doc/
 │   └── ai-proofread.txt
 ├── README.adoc
 ├── docs/arch/
-├── TODO.adoc
 ├── stylua.toml
 └── LICENSE
 ----
@@ -463,7 +465,10 @@ additional UI dependency.
 Responsible for:
 
 * Applying the current quickfix correction.
-* Applying all remaining corrections from the latest review.
+* Applying eligible remaining corrections from the latest
+  review. `fm` dictionary guesses, grammar, punctuation and
+  broad corrections require individual or selected-range
+  application.
 * Ignoring the current recommendation.
 * Tracking validated ranges with buffer extmarks.
 * Verifying the exact validated source slice immediately
@@ -1370,8 +1375,9 @@ Include:
 
 === Proofreading Benchmark
 
-A corpus of approximately 40 passages shall evaluate
-the candidate models.
+A labelled, local 40-passage corpus measures native `fm`.
+The comparable Ollama and long-document evaluation remains
+deferred.
 
 The benchmark shall prioritise:
 
@@ -1463,11 +1469,12 @@ The README shall document:
 * Exercise real timeout and `curl` failure paths.
 * Pin CI to a supported stable Neovim release.
 
-=== Final Phase: Language Benchmark
+=== Final Phase: Comparative Language Benchmark
 
-Run the three-category proofreading benchmark only after
-release hardening is complete. Model selection remains
-provisional until the benchmark has been evaluated.
+The 40-passage `fm` baseline is available for repeatable
+local runs. A broader comparison across models and long
+documents remains deferred until release hardening.
+Model selection remains provisional.
 
 == Open Technical Questions
 

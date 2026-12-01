@@ -165,6 +165,27 @@ The `fm` backend uses `fm.chunk_size` instead of
 `review.chunk_size`. The default of 800 bytes keeps structured
 requests inside the smaller on-device context. Ollama
 continues to use `review.chunk_size`.
+For a faster correction-only `fm` review, set
+`checks.long_sentence = false` when selecting `backend = "fm"`.
+This avoids extra rewrite requests without changing the
+default for either backend.
+`fm` skips chunks with no visible prose and reports a sentence
+that exceeds its chunk budget as unreviewable instead of
+waiting for a model context failure.
+
+When `fm` is selected, Neovim's local British English spell
+checker adds possible misspellings the model did not cover.
+It can still offer those candidates if an `fm` request fails;
+the review remains marked incomplete.
+Dictionary replacements are guesses, not verified edits.
+Inspect them before applying; `:AIProofreadApplyAll` skips
+these guesses, but individual and explicitly selected range
+application remain available.
+The same command also skips `fm` grammar and punctuation
+findings and broad sentence-ending corrections: inspect
+each before applying it.
+The spell checker uses `en_gb` temporarily and restores the
+buffer's `spelllang` afterwards.
 
 `quickfix.height_ratio` controls the minimum height used when
 the plugin opens quickfix.
@@ -227,7 +248,10 @@ With a visual line selection in the AI Proofread quickfix
 window, apply only the selected entries as one undo step.
 
 `AIProofreadApplyAll`::
-Apply all remaining corrections from the latest review.
+Apply all eligible corrections from the latest review.
+With `fm`, dictionary guesses and grammar and punctuation
+findings, plus broad corrections, must be reviewed and
+applied explicitly.
 
 `AIProofreadIgnore`::
 Ignore the current quickfix recommendation.
@@ -278,7 +302,7 @@ needed.
   Neovim supplies the selected range automatically.
 . Ignore the current recommendation with
   `:AIProofreadIgnore` or `<leader>ai`.
-. Alternatively, apply every remaining published correction
+. Alternatively, apply the remaining eligible corrections
   from that review with `:AIProofreadApplyAll` or
   `<leader>aA`.
 
@@ -289,10 +313,12 @@ window or the reviewed buffer.
 Range application is available only from the AI Proofread
 quickfix window; a range of document lines is not accepted.
 
-The latest review replaces the previous AI Proofread
-results for that buffer.
-Starting another review therefore replaces the corrections
-available for application.
+Starting a new review cancels an unfinished review, even in
+another buffer, because both use the same quickfix list.
+If you replace the quickfix list while a review runs, the
+review stops rather than overwriting your list.
+Starting another review replaces the corrections available
+for application.
 
 Each validated chunk is appended to the current list.
 Valid findings are published before any rewrite retry starts.
@@ -464,8 +490,28 @@ for file in docs/arch/*.adoc; do
 done
 ----
 
-The language-quality benchmark remains deliberately deferred
-until release hardening is complete.
+A local `fm` benchmark covers 40 labelled passages: three
+packaged fixtures and 37 short synthetic examples.
+Run it with the installed native `fm` command:
+
+[source,bash]
+----
+nvim --headless -u tests/minimal_init.lua -i NONE \
+  -l tests/fm_benchmark.lua
+----
+
+It reports detected examples, changes to known-good prose,
+sentence-wide corrections, raw categories, rejected reasons
+and elapsed time per passage.
+It is a baseline, not a guarantee of accuracy on your prose.
+The larger comparative benchmark with Ollama and long
+documents remains deferred.
+On 1 December 2026, the local `fm` system model located
+41 of 43 labelled errors across these passages, proposed
+changes to four known-good passages, and returned 17 broad
+corrections. The 40 requests took about 105 seconds in total.
+Detection does not establish that a suggested replacement
+is correct; most passages are short synthetic examples.
 
 == Privacy
 

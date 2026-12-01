@@ -5,8 +5,8 @@
 :sectnums:
 :icons: font
 :source-highlighter: rouge
-:revnumber: 0.15
-:revdate: 2026-11-25
+:revnumber: 0.16
+:revdate: 2026-12-01
 
 == Purpose
 
@@ -189,6 +189,10 @@ Superseded decisions shall not be deleted.
 
 |040
 |Apply a visual quickfix range as one guarded batch
+|Superseded by ADR-041
+
+|041
+|Keep native `fm` guesses out of apply-all and measure quality
 |Accepted
 |===
 
@@ -2447,6 +2451,68 @@ User-facing documentation shall show Visual Line mode and the
 explicit command.
 Tests shall cover subset selection, unchanged findings,
 atomic preflight and one undo step.
+
+=== ADR-041: Review Native fm Guesses Individually
+
+Status:: Accepted
+Date:: 2026-12-01
+Supersedes:: ADR-040
+Refines:: ADR-034, ADR-039
+
+==== Context
+
+The native `fm` model sometimes proposes changes to valid
+British English grammar, even when explicitly instructed not
+to do so.
+Its spelling output can miss words, while the local Neovim
+dictionary can flag them.
+Dictionary replacements can themselves be wrong.
+The original apply-all rule would apply these guesses without
+reviewing them individually.
+Structured `fm` requests are sequential and can take several
+seconds per chunk.
+
+==== Decision
+
+The `fm` backend may supplement missing spelling findings
+using Neovim's local `en_gb` spell dictionary.
+Each candidate shall use the existing source validation and
+shall retain the buffer's original `spelllang`.
+Dictionary suggestions shall be labelled as guesses.
+The plugin shall skip fully protected `fm` chunks and report
+chunks exceeding the configured `fm` budget as unreviewable.
+
+Apply-all shall skip dictionary guesses, `fm` grammar and
+punctuation findings, and broad sentence-ending `fm`
+corrections.
+Individual application and explicitly selected quickfix ranges
+shall remain available after source verification.
+The visual quickfix range rules of ADR-040 otherwise remain
+unchanged.
+
+A local labelled corpus shall report detection, changes to
+known-good prose, rejection reasons, correction breadth and
+latency for `fm`.
+Its scores are diagnostic, not a guarantee that the system
+model is reliable on arbitrary prose.
+
+==== Rationale
+
+Spell candidates help when inference omits an error or fails,
+but their proposed replacements require human judgement.
+Explicit review also limits damage from incorrect model
+grammar and punctuation suggestions.
+Skipping work without visible prose avoids unnecessary model
+startup without broadening proofreading scope.
+Measured quality prevents speculative prompt changes.
+
+==== Consequences
+
+Apply-all no longer means every published finding when `fm`
+emits manual-review entries.
+The user-facing help shall explain this backend-specific
+exception.
+Ollama application behaviour is unchanged.
 
 == Decision Governance
 

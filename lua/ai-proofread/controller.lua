@@ -7,6 +7,7 @@ local prompt = require("ai-proofread.prompt")
 local quickfix = require("ai-proofread.quickfix")
 local schema = require("ai-proofread.schema")
 local sentence = require("ai-proofread.sentence")
+local spelling = require("ai-proofread.spelling")
 local validator = require("ai-proofread.validate")
 
 -- Streaming review orchestration.
@@ -17,7 +18,7 @@ local validator = require("ai-proofread.validate")
 
 local M = {}
 
--- One review per buffer; starting another supersedes the active review.
+-- One active review because all reviews share the global quickfix list.
 local active = {}
 
 -- Monotonic request identifier, used to build stable finding IDs.
@@ -53,7 +54,9 @@ local function discard(review, message, level)
   end
   active[review.buffer] = nil
   apply.reset(review.buffer)
-  quickfix.clear(review.quickfix_id)
+  if review.quickfix_id and quickfix.owns(review) then
+    quickfix.clear(review.quickfix_id)
+  end
   progress.stop(review.buffer, "cancel", "cancelled")
   if message then
     notify(message, level)
@@ -113,6 +116,10 @@ local function finish(review)
     discard(review, "buffer changed; discarded stale results", vim.log.levels.WARN)
     return
   end
+  if not quickfix.owns(review) then
+    discard(review, "quickfix list changed; discarded results", vim.log.levels.WARN)
+    return
+  end
 
   active[review.buffer] = nil
   review.finished = true
@@ -152,6 +159,22 @@ local function record_rejections(review, rejected)
   vim.list_extend(review.result.rejected_findings, rejected)
 end
 
+local function fm_spelling(review, chunk, accepted)
+  if review.config.backend ~= "fm"
+    or not review.config.checks.spelling
+  then
+    return {}
+  end
+  local findings, err = spelling.find(
+    review.buffer, chunk, review.config, accepted
+  )
+  if err then
+    notify("British English spell check unavailable: "
+      .. tostring(err), vim.log.levels.WARN)
+  end
+  return findings
+end
+
 local function request_for(review, review_prompt, rewrite)
   if review.config.backend == "fm" then
     local request_schema = rewrite and fm.rewrite_schema_path() or nil
@@ -184,6 +207,10 @@ local function retry_rewrites(review, chunk, candidates, done)
     end
     if not snapshot_valid(review) then
       discard(review, "buffer changed; discarded stale results", vim.log.levels.WARN)
+      return
+    end
+    if not quickfix.owns(review) then
+      discard(review, "quickfix list changed; discarded results", vim.log.levels.WARN)
       return
     end
 
@@ -221,6 +248,10 @@ local function retry_rewrites(review, chunk, candidates, done)
       end
       if not snapshot_valid(review) then
         discard(review, "buffer changed; discarded stale results", vim.log.levels.WARN)
+        return
+      end
+      if not quickfix.owns(review) then
+        discard(review, "quickfix list changed; discarded results", vim.log.levels.WARN)
         return
       end
 
@@ -292,8 +323,23 @@ local function process_next(review)
     discard(review, "buffer changed; discarded stale results", vim.log.levels.WARN)
     return
   end
+  if not quickfix.owns(review) then
+    discard(review, "quickfix list changed; discarded results", vim.log.levels.WARN)
+    return
+  end
 
-  if chunk.unreviewable then
+  if review.config.backend == "fm"
+    and not chunk.review_text:find("%S")
+  then
+    quickfix.append(review, {})
+    process_next(review)
+    return
+  end
+
+  if chunk.unreviewable
+    or (review.config.backend == "fm"
+      and #chunk.review_text > chunk_budget(review.config))
+  then
     review.result.complete = false
     review.result.unreviewable_sections[#review.result.unreviewable_sections + 1] = {
       start_byte = chunk.source_start_byte,
@@ -333,6 +379,10 @@ local function process_next(review)
       discard(review, "buffer changed; discarded stale results", vim.log.levels.WARN)
       return
     end
+    if not quickfix.owns(review) then
+      discard(review, "quickfix list changed; discarded results", vim.log.levels.WARN)
+      return
+    end
 
     if err then
       review.result.complete = false
@@ -340,6 +390,7 @@ local function process_next(review)
         index = review.index,
         reason = err,
       }
+      publish(review, fm_spelling(review, chunk, {}))
       quickfix.append(review, {})
       process_next(review)
       return
@@ -352,6 +403,7 @@ local function process_next(review)
         index = review.index,
         reason = envelope_error,
       }
+      publish(review, fm_spelling(review, chunk, {}))
       quickfix.append(review, {})
       process_next(review)
       return
@@ -362,11 +414,27 @@ local function process_next(review)
       chunk,
       review.config
     )
+    if review.config.backend == "fm" then
+      for _, finding in ipairs(validation.valid) do
+        if finding.category == "grammar"
+          or finding.category == "punctuation"
+          or (#finding.original >= 20
+            and finding.original:match("[%.!?]$"))
+        then
+          finding.manual_only = true
+        end
+      end
+    end
+    vim.list_extend(
+      validation.valid,
+      fm_spelling(review, chunk, validation.valid)
+    )
     publish(review, validation.valid)
 
     local candidates, retryable = validator.retry_candidates(
       validation.rejected,
-      chunk
+      chunk,
+      validation.valid
     )
     local final_rejections = {}
     for index, rejection in ipairs(validation.rejected) do
@@ -397,7 +465,9 @@ function M.start(buffer, config, selection)
     return nil
   end
 
-  M.cancel(buffer, true)
+  for previous_buffer in pairs(active) do
+    M.cancel(previous_buffer, true)
+  end
   apply.reset(buffer)
   quickfix.clear()
 
@@ -438,6 +508,7 @@ function M.start(buffer, config, selection)
     },
   }
   active[buffer] = review
+  quickfix.begin(review)
   apply.set_listener(buffer, review.id, function(edits)
     rebase(review, edits)
   end)

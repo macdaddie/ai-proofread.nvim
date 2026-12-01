@@ -87,7 +87,9 @@ selected backend and model before reviewing.
 
                                          *:AIProofreadApplyAll*
 :AIProofreadApplyAll
-        Apply all remaining published corrections from the latest review.
+        Apply eligible published corrections from the latest review.
+        With fm, dictionary guesses, grammar, punctuation and broad
+        corrections require individual or selected-range application instead.
         This also works during an active review. The command aborts before
         editing if any range is stale or overlaps another correction. A
         successful bulk application is one undo step and clears the applied
@@ -128,6 +130,9 @@ failed_chunks and unreviewable_sections. chunks_done counts processed
 chunks and equals chunks_total when the review finishes. The rejected
 count includes rejected rewrite retries. The complete field is false
 while chunks remain and after a failed or unreviewable chunk.
+Starting a new review cancels an unfinished review in any buffer. Replacing
+the quickfix list while a review runs stops that review without overwriting
+the new list.
 
 When quickfix.auto_open is enabled, the quickfix window opens on the first
 published finding at the configured height. The source window and cursor
@@ -232,6 +237,17 @@ schemas with the same source validation.
 The fm backend uses fm.chunk_size instead of review.chunk_size. Its smaller
 default keeps structured responses inside the effective on-device context.
 Larger fm chunks can take much longer and may fail with a context-size error.
+Set checks.long_sentence to false for correction-only fm reviews without
+focused rewrite requests. fm skips fully masked chunks and reports sentences
+larger than its budget as unreviewable instead of sending an oversized request.
+The local en_gb spell checker supplements fm spelling results. Its suggestions
+are guesses: inspect them before individual or selected-range application.
+Spell candidates remain available after an fm request fails; the review is
+still incomplete.
+|:AIProofreadApplyAll| skips dictionary guesses, fm grammar and punctuation
+findings, and broad sentence-ending corrections. Inspect them before
+individual or selected-range application. The buffer's spelllang is restored
+after the spell check.
 
 The first use of fm may require accepting Apple's terms through the fm
 command.

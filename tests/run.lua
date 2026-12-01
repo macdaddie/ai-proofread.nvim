@@ -330,6 +330,27 @@ test("Markdown adapter masks frontmatter and fenced code", function()
   assert(chunks[1].review_text:find("Review teh prose.", 1, true))
 end)
 
+test("Markdown adapter keeps tilde and indented code masked", function()
+  local adapters = require("ai-proofread.adapters")
+  local text = table.concat({
+    "~~~~lua",
+    "teh first code",
+    "~~~",
+    "teh second code",
+    "~~~~",
+    "",
+    "    teh indented code",
+    "",
+    "Review teh prose.",
+  }, "\n")
+  local chunks = adapters.prepare("markdown", text, 2500)
+  equal(#chunks, 1)
+  assert(not chunks[1].review_text:find("teh first code", 1, true))
+  assert(not chunks[1].review_text:find("teh second code", 1, true))
+  assert(not chunks[1].review_text:find("teh indented code", 1, true))
+  assert(chunks[1].review_text:find("Review teh prose.", 1, true))
+end)
+
 test("Ollama request enforces deterministic structured output", function()
   local ollama = require("ai-proofread.ollama")
   local request = ollama.build_request(
@@ -362,6 +383,41 @@ test("Ollama request enforces deterministic structured output", function()
     vim.json.decode(vim.json.encode(request)).format,
     request.format
   )
+end)
+
+test("Ollama commands bypass proxy settings", function()
+  local ollama = require("ai-proofread.ollama")
+  local original = vim.system
+  local commands = {}
+  vim.system = function(command, _, callback)
+    commands[#commands + 1] = command
+    if callback then
+      callback({ code = 0, stdout = '{"response":"{\\"findings\\":[] }"}' })
+    end
+    return {
+      wait = function()
+        return { code = 0, stdout = '{"models":[]}' }
+      end,
+    }
+  end
+  local ok, err = pcall(function()
+    local config = {
+      model = "test-model",
+      url = "http://127.0.0.1:11434",
+      timeout_ms = 1000,
+    }
+    ollama.request(config, ollama.build_request("test-model", "", ""), function() end)
+    ollama.preload(config, function() end)
+    ollama.loaded_models(config)
+    ollama.check(config)
+    equal(#commands, 4)
+    for _, command in ipairs(commands) do
+      equal(command[2], "--noproxy")
+      equal(command[3], "*")
+    end
+  end)
+  vim.system = original
+  if not ok then error(err) end
 end)
 
 test("rewrite schema narrows the retry response contract", function()
@@ -500,6 +556,152 @@ test("review can use the native fm backend", function()
   equal(received_config.chunk_size, 800)
   assert(received_payload.prompt:find("teh text", 1, true))
   equal(received_payload.system, require("ai-proofread.prompt").system)
+end)
+
+test("fm excludes dictionary guesses and grammar from ApplyAll", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.bo[buffer].spelllang = "en"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {
+    "teh speling and colour. She walk. Its good.",
+  })
+  review.setup({
+    backend = "fm",
+    checks = { long_sentence = false },
+    keymaps = { review = false, apply = false, apply_all = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, callback)
+      callback(nil, { findings = {
+        {
+          type = "correction",
+          category = "spelling",
+          original = "teh",
+          suggestion = "the",
+          message = "Typo.",
+        },
+        {
+          type = "correction",
+          category = "grammar",
+          original = "She walk",
+          suggestion = "She walked",
+          message = "Agreement.",
+        },
+        {
+          type = "correction",
+          category = "punctuation",
+          original = "Its",
+          suggestion = "It's",
+          message = "Missing apostrophe.",
+        },
+      } })
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  equal(vim.bo[buffer].spelllang, "en")
+  local list = vim.fn.getqflist({ items = 1 })
+  equal(#list.items, 4)
+  assert(vim.iter(list.items):any(function(item)
+    return item.text:find("dictionary guess", 1, true)
+  end))
+  equal(review.apply_all(), true)
+  equal(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), {
+    "the speling and colour. She walk. Its good.",
+  })
+  equal(#vim.fn.getqflist(), 3)
+end)
+
+test("fm skips protected-only chunks and reports over-budget sentences", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "asciidoc"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {
+    "[source,lua]", "----", "local teh = 1", "----",
+  })
+  local requests = 0
+  review.setup({
+    backend = "fm",
+    keymaps = { review = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, callback)
+      requests = requests + 1
+      callback(nil, { findings = {} })
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  equal(requests, 0)
+  equal(vim.fn.getqflist({ context = 1 }).context.complete, true)
+
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {
+    string.rep("verylongword ", 70),
+  })
+  review.review()
+  equal(requests, 0)
+  local context = vim.fn.getqflist({ context = 1 }).context
+  equal(context.complete, false)
+  equal(context.unreviewable_sections, 1)
+end)
+
+test("fm still offers dictionary candidates after inference fails", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "speling" })
+  review.setup({
+    backend = "fm",
+    keymaps = { review = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, callback)
+      callback("transport_error")
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  local list = vim.fn.getqflist({ items = 1, context = 1 })
+  equal(#list.items, 1)
+  equal(list.context.complete, false)
+  equal(list.context.failed_chunks, 1)
+  assert(list.items[1].text:find("dictionary guess", 1, true))
+end)
+
+test("fm broad spelling corrections require individual application", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  local original = "An error occured during the meeting."
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { original })
+  review.setup({
+    backend = "fm",
+    keymaps = { review = false, apply = false, apply_all = false },
+    quickfix = { auto_open = true },
+    _transport = function(_, _, callback)
+      callback(nil, { findings = {{
+        type = "correction",
+        category = "spelling",
+        original = original,
+        suggestion = "An error occurred during the meeting.",
+        message = "Spelling.",
+      }} })
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  equal(#vim.fn.getqflist(), 1)
+  equal(review.apply_all(), nil)
+  equal(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), { original })
+  vim.cmd("copen")
+  equal(review.apply(), true)
+  equal(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), {
+    "An error occurred during the meeting.",
+  })
+  vim.cmd("cclose")
 end)
 
 test("fm chunk budget overrides the general review chunk size", function()
@@ -1811,6 +2013,54 @@ test("rewrite retry publishes before later chunks and keeps streaming", function
   equal(final_review.context.chunks_done, 2)
 end)
 
+test("valid sentence rewrite suppresses another retry for that sentence", function()
+  local review = require("ai-proofread")
+  local words = {}
+  for index = 1, 31 do
+    words[index] = "word" .. index
+  end
+  local original = table.concat(words, " ") .. "."
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { original })
+  local calls = 0
+  review.setup({
+    keymaps = { review = false, apply = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, callback)
+      calls = calls + 1
+      callback(nil, { findings = {
+        {
+          type = "rewrite",
+          category = "long_sentence",
+          original = original,
+          suggestion = "Short first sentence. Short second sentence.",
+          message = "Split it.",
+        },
+        {
+          type = "rewrite",
+          category = "long_sentence",
+          original = original,
+          suggestion = original,
+          message = "No change.",
+        },
+        {
+          type = "rewrite",
+          category = "long_sentence",
+          original = original,
+          suggestion = "Another short sentence. And another.",
+          message = "Another split.",
+        },
+      } })
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  equal(calls, 1)
+  equal(#vim.fn.getqflist(), 1)
+end)
+
 test("apply during review rebases later findings and keeps review running", function()
   local review = require("ai-proofread")
   local buffer = vim.api.nvim_create_buf(false, true)
@@ -2291,6 +2541,128 @@ test("quickfix setup does not configure an open location list", function()
   equal(quickfix_mapped, true)
   vim.cmd("cclose")
   vim.cmd("lclose")
+end)
+
+test("new review supersedes an older review of another buffer", function()
+  local review = require("ai-proofread")
+  local callbacks = {}
+  local killed = 0
+  review.setup({
+    keymaps = { review = false, apply = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, callback)
+      callbacks[#callbacks + 1] = callback
+      return { kill = function() killed = killed + 1 end }
+    end,
+  })
+  local buffers = {}
+  local review_ids = {}
+  for index = 1, 2 do
+    buffers[index] = vim.api.nvim_create_buf(false, true)
+    vim.bo[buffers[index]].filetype = "text"
+    vim.api.nvim_buf_set_lines(buffers[index], 0, -1, false, { "teh text" })
+    vim.api.nvim_set_current_buf(buffers[index])
+    review_ids[index] = review.review()
+  end
+  equal(killed, 1)
+  callbacks[2](nil, { findings = {{
+    type = "correction",
+    category = "spelling",
+    original = "teh",
+    suggestion = "the",
+    message = "New review.",
+  }} })
+  callbacks[1](nil, { findings = {{
+    type = "correction",
+    category = "spelling",
+    original = "teh",
+    suggestion = "the",
+    message = "Old review.",
+  }} })
+  local list = vim.fn.getqflist({ items = 1, context = 1 })
+  equal(#list.items, 1)
+  assert(list.items[1].text:find("New review.", 1, true))
+  equal(list.context.review_id, review_ids[2])
+end)
+
+test("review does not overwrite a quickfix list changed during inference", function()
+  local review = require("ai-proofread")
+  local callback
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "teh text" })
+  review.setup({
+    keymaps = { review = false, apply = false },
+    quickfix = { auto_open = false },
+    _transport = function(_, _, received)
+      callback = received
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  vim.fn.setqflist({}, "r", {
+    title = "User grep",
+    items = { { bufnr = buffer, lnum = 1, text = "build error" } },
+  })
+  callback(nil, { findings = {{
+    type = "correction",
+    category = "spelling",
+    original = "teh",
+    suggestion = "the",
+    message = "Ignore this.",
+  }} })
+  local list = vim.fn.getqflist({ title = 1, items = 1 })
+  equal(list.title, "User grep")
+  equal(list.items[1].text, "build error")
+end)
+
+test("Visual apply mapping is removed on reconfiguration and other lists", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "teh text" })
+  local function mapped(qf_buffer, key)
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(qf_buffer, "x")) do
+      if map.lhs == key then return true end
+    end
+    return false
+  end
+  review.setup({
+    keymaps = { review = false, apply = "ga" },
+    quickfix = { auto_open = true },
+    _transport = function(_, _, callback)
+      callback(nil, { findings = {{
+        type = "correction",
+        category = "spelling",
+        original = "teh",
+        suggestion = "the",
+        message = "Fix it.",
+      }} })
+      return { kill = function() end }
+    end,
+  })
+  review.review()
+  vim.cmd("copen")
+  local qf_buffer = vim.api.nvim_get_current_buf()
+  equal(mapped(qf_buffer, "ga"), true)
+  review.setup({ keymaps = { review = false, apply = "gb" } })
+  equal(mapped(qf_buffer, "ga"), false)
+  equal(mapped(qf_buffer, "gb"), true)
+  review.setup({ keymaps = { review = false, apply = false } })
+  equal(mapped(qf_buffer, "gb"), false)
+  review.setup({ keymaps = { review = false, apply = "ga" } })
+  equal(mapped(qf_buffer, "ga"), true)
+  vim.fn.setqflist({}, "r", {
+    title = "User grep",
+    items = { { bufnr = buffer, lnum = 1, text = "build error" } },
+  })
+  assert(vim.wait(1000, function() return not mapped(qf_buffer, "ga") end))
+  for _, map in ipairs(vim.api.nvim_buf_get_keymap(qf_buffer, "n")) do
+    assert(map.desc ~= "Preview AI Proofread finding")
+  end
+  vim.cmd("cclose")
 end)
 
 if failures > 0 then

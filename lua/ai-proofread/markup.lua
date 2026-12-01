@@ -131,31 +131,60 @@ function M.protected_regions_markdown(text)
   local spans = {}
   local block
   local document_lines = lines(text)
+  local indented_start
 
   for index, line in ipairs(document_lines) do
-    local marker = line.text:match("^%s*(```+)")
-      or line.text:match("^%s*(~~~+)")
+    local marker = line.text:match("^ ? ? ?(```+)")
+      or line.text:match("^ ? ? ?(~~~+)")
 
     if block then
-      if block.marker == "-" and line.text == "---" then
-        add(spans, block.start_byte, line.end_byte, "frontmatter")
-        block = nil
-      elseif marker and marker:sub(1, 1) == block.marker then
-        add(spans, block.start_byte, line.end_byte, "code_block")
-        block = nil
+      if block.marker == "-" then
+        if line.text == "---" then
+          add(spans, block.start_byte, line.end_byte, "frontmatter")
+          block = nil
+        end
+      else
+        local closing = line.text:match(
+          "^ ? ? ?(" .. block.marker .. "+)%s*$"
+        )
+        if closing and #closing >= block.length then
+          add(spans, block.start_byte, line.end_byte, "code_block")
+          block = nil
+        end
       end
     elseif marker then
+      if indented_start then
+        add(
+          spans,
+          indented_start,
+          document_lines[index - 1].end_byte,
+          "indented_code"
+        )
+        indented_start = nil
+      end
       block = {
         marker = marker:sub(1, 1),
+        length = #marker,
         start_byte = line.start_byte,
       }
     elseif index == 1 and line.text == "---" then
       block = { marker = "-", start_byte = line.start_byte }
-    elseif line.text:match("^    %S") then
-      add(spans, line.start_byte, line.end_byte, "indented_code")
+    elseif line.text:match("^    ") or line.text:match("^\t") then
+      indented_start = indented_start or line.start_byte
+    elseif indented_start and not line.text:match("^%s*$") then
+      add(
+        spans,
+        indented_start,
+        document_lines[index - 1].end_byte,
+        "indented_code"
+      )
+      indented_start = nil
     end
   end
 
+  if indented_start then
+    add(spans, indented_start, #text, "indented_code")
+  end
   if block then
     add(spans, block.start_byte, #text, "code_block")
   end

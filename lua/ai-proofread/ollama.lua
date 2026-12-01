@@ -77,6 +77,8 @@ end
 local function generate_command(config, timeout_ms)
   return {
     "curl",
+    "--noproxy",
+    "*",
     "--silent",
     "--show-error",
     "--fail-with-body",
@@ -185,6 +187,8 @@ end
 function M.loaded_models(config)
   local result = vim.system({
     "curl",
+    "--noproxy",
+    "*",
     "--silent",
     "--show-error",
     "--fail-with-body",
@@ -202,6 +206,8 @@ end
 function M.check(config)
   local result = vim.system({
     "curl",
+    "--noproxy",
+    "*",
     "--silent",
     "--show-error",
     "--fail-with-body",

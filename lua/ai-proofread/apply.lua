@@ -331,10 +331,12 @@ end
 -- Preflight every range before editing. Edits run from the end of the buffer
 -- towards the start, are joined into one undo step, and the aggregate deltas
 -- are reported once.
-local function apply_findings(state, findings)
+local function apply_findings(state, findings, selected)
   local pending = {}
   for _, finding in ipairs(findings) do
-    if not finding.applied and not finding.ignored then
+    if not finding.applied and not finding.ignored
+      and (selected or not finding.manual_only)
+    then
       local range, err = resolve(finding)
       if not range then
         notify(err, vim.log.levels.WARN)
@@ -353,7 +355,8 @@ local function apply_findings(state, findings)
   end
 
   if #pending == 0 then
-    local message = "no unapplied corrections"
+    local message = selected and "no unapplied corrections"
+      or "no unapplied corrections eligible for bulk application"
     notify(message, vim.log.levels.INFO)
     return nil, message
   end
@@ -437,7 +440,7 @@ function M.all()
     notify(message, vim.log.levels.ERROR)
     return nil, message
   end
-  return apply_findings(state, state.findings)
+  return apply_findings(state, state.findings, false)
 end
 
 -- Explicit Ex ranges refer to quickfix rows, not source-buffer lines.
@@ -481,7 +484,7 @@ function M.range(first, last)
     findings[#findings + 1] = finding
   end
 
-  return apply_findings(state, findings)
+  return apply_findings(state, findings, true)
 end
 
 return M
