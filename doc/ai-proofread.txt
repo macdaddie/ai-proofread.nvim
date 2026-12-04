@@ -158,7 +158,7 @@ create a new review.
 4. CONFIGURATION                        *ai-proofread-configuration*
 
 backend~
-        "ollama" (default) or "fm".
+        "ollama" (default), "fm" or "openai".
 
 ollama~
         url           Loopback Ollama endpoint. The host must be localhost,
@@ -183,6 +183,16 @@ fm~
         chunk_size    Byte budget per fm review chunk. Default: 800.
                       This is smaller than review.chunk_size because the
                       on-device model has a smaller effective context.
+
+openai~
+        url           OpenAI-compatible endpoint. A bare host, a base
+                      ending in /v1, or a full .../chat/completions URL.
+                      Default: "https://api.openai.com".
+        model         Model identifier. Default: "gpt-4o-mini".
+        timeout_ms    Request timeout. Default: 120000.
+        api_key       API key string. Prefer api_key_env instead.
+        api_key_env   Environment variable holding the key.
+                      Default: "OPENAI_API_KEY".
 
 filetypes~
         Allowlist for text, markdown and asciidoc. Unsupported filetypes
@@ -233,6 +243,15 @@ native fm backend is faster to start but substantially less capable;
 expect lower recall and more rejected findings. There is no automatic
 fallback between backends. Both backends use general and rewrite-retry
 schemas with the same source validation.
+
+The openai backend is opt-in and calls any server exposing the OpenAI
+v1/chat/completions API. It POSTs temperature 0, stream false and
+response_format json_object, describes the schema in the system message,
+and reads findings from choices[0].message.content. The API key is passed
+to curl through a short-lived private config file, not a command-line
+argument. Unlike ollama (forced to loopback) and fm (on-device), openai
+sends the reviewed text to a remote server. Use it only when off-device
+processing is acceptable; it is never the default.
 
 The fm backend uses fm.chunk_size instead of review.chunk_size. Its smaller
 default keeps structured responses inside the effective on-device context.

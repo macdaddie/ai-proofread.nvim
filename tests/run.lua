@@ -101,7 +101,7 @@ test("configuration validates the inference backend", function()
   local config = require("ai-proofread.config")
   local valid, err = config.validate({ backend = "cloud" })
   equal(valid, nil)
-  equal(err, "backend must be 'ollama' or 'fm'")
+  equal(err, "backend must be 'ollama', 'fm' or 'openai'")
 end)
 
 test("configuration validates the fm chunk budget", function()
@@ -2664,6 +2664,198 @@ test("Visual apply mapping is removed on reconfiguration and other lists", funct
   end
   vim.cmd("cclose")
 end)
+
+test("OpenAI adapter builds a chat-completions request", function()
+  local openai = require("ai-proofread.openai")
+  local schema = require("ai-proofread.schema")
+  local request = openai.build_request(
+    "gpt-4o-mini",
+    "Review this text.",
+    "Proofread British English prose.",
+    "ignored",
+    schema.general()
+  )
+
+  equal(request.model, "gpt-4o-mini")
+  equal(request.temperature, 0)
+  equal(request.stream, false)
+  equal(request.response_format, { type = "json_object" })
+  equal(request.messages[1].role, "system")
+  equal(request.messages[2].role, "user")
+  equal(request.messages[2].content, "Review this text.")
+  assert(request.messages[1].content:find(
+    "Proofread British English prose.", 1, true))
+  -- The schema is described in the system message for json_object mode.
+  assert(request.messages[1].content:find("\"findings\"", 1, true))
+end)
+
+test("OpenAI endpoint derivation handles base, versioned and full URLs", function()
+  local openai = require("ai-proofread.openai")
+  equal(
+    openai.endpoint("https://api.openai.com"),
+    "https://api.openai.com/v1/chat/completions"
+  )
+  equal(
+    openai.endpoint("https://api.openai.com/"),
+    "https://api.openai.com/v1/chat/completions"
+  )
+  equal(
+    openai.endpoint("http://127.0.0.1:8080/v1"),
+    "http://127.0.0.1:8080/v1/chat/completions"
+  )
+  equal(
+    openai.endpoint("https://host/v1/chat/completions"),
+    "https://host/v1/chat/completions"
+  )
+end)
+
+test("OpenAI response decodes choices[0].message.content", function()
+  local openai = require("ai-proofread.openai")
+  local body = vim.json.encode({
+    choices = {
+      {
+        message = {
+          role = "assistant",
+          content = vim.json.encode({
+            findings = {
+              {
+                type = "correction",
+                category = "spelling",
+                original = "teh",
+                suggestion = "the",
+                message = "spelling",
+              },
+            },
+          }),
+        },
+      },
+    },
+  })
+  local document, err = openai.decode_response(body)
+  equal(err, nil)
+  equal(type(document.findings), "table")
+  equal(document.findings[1].original, "teh")
+end)
+
+test("OpenAI response tolerates fenced and array-content envelopes", function()
+  local openai = require("ai-proofread.openai")
+  local inner = vim.json.encode({ findings = {} })
+
+  local fenced = vim.json.encode({
+    choices = { { message = { content = "```json\n" .. inner .. "\n```" } } },
+  })
+  local document, err = openai.decode_response(fenced)
+  equal(err, nil)
+  equal(document.findings, {})
+
+  local arrayed = vim.json.encode({
+    choices = { { message = { content = { { text = inner } } } } },
+  })
+  local doc2, err2 = openai.decode_response(arrayed)
+  equal(err2, nil)
+  equal(doc2.findings, {})
+end)
+
+test("OpenAI response reports transport and api errors", function()
+  local openai = require("ai-proofread.openai")
+
+  local malformed, err = openai.decode_response("not json")
+  assert(malformed == nil)
+  assert(err:match("^invalid_transport_json"))
+
+  local api, api_err = openai.decode_response(vim.json.encode({
+    error = { message = "Incorrect API key", type = "invalid_request_error" },
+  }))
+  assert(api == nil)
+  assert(api_err:match("^api_error"))
+
+  local empty = openai.decode_response(vim.json.encode({ choices = {} }))
+  assert(empty == nil)
+end)
+
+test("OpenAI failures are classified, including 4xx body", function()
+  local openai = require("ai-proofread.openai")
+  equal(openai.classify_failure({ code = 28 }), "timeout")
+  equal(openai.classify_failure({ code = 7 }), "connection_failed")
+
+  local code, detail = openai.classify_failure({
+    code = 22,
+    stdout = vim.json.encode({
+      error = { message = "Incorrect API key provided" },
+    }),
+  })
+  equal(code, "api_error")
+  equal(detail, "Incorrect API key provided")
+end)
+
+test("OpenAI backend config defaults and validation", function()
+  local config = require("ai-proofread.config")
+  local merged = config.merge({})
+  equal(merged.openai.url, "https://api.openai.com")
+  equal(merged.openai.api_key_env, "OPENAI_API_KEY")
+
+  local ok, err = config.validate({ backend = "openai" })
+  assert(ok ~= nil)
+  equal(err, nil)
+
+  local bad_backend = config.validate({ backend = "azure" })
+  equal(bad_backend, nil)
+
+  local bad_url = config.validate({
+    openai = { url = "ftp://example.com" },
+  })
+  equal(bad_url, nil)
+
+  local bad_timeout = config.validate({
+    openai = { timeout_ms = 500 },
+  })
+  equal(bad_timeout, nil)
+end)
+
+test("OpenAI backend dispatches through the controller transport", function()
+  local review = require("ai-proofread")
+  local buffer = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_set_current_buf(buffer)
+  vim.bo[buffer].filetype = "text"
+  vim.api.nvim_buf_set_lines(buffer, 0, -1, false, {
+    "This has teh mistake.",
+  })
+
+  local requested, provider_config
+  review.setup({
+    backend = "openai",
+    keymaps = { review = false },
+    quickfix = { auto_open = false },
+    openai = { model = "gpt-4o-mini" },
+    _transport = function(config, payload, callback)
+      provider_config = config
+      requested = payload
+      callback(nil, {
+        findings = {
+          {
+            type = "correction",
+            category = "spelling",
+            original = "teh",
+            suggestion = "the",
+            message = "Incorrect spelling.",
+          },
+        },
+      })
+      return { kill = function() end }
+    end,
+  })
+
+  review.review()
+
+  local quickfix = vim.fn.getqflist({ items = 1, title = 1 })
+  equal(quickfix.title, "AI Proofread")
+  equal(#quickfix.items, 1)
+  assert(quickfix.items[1].text:find("the", 1, true))
+  equal(requested.model, "gpt-4o-mini")
+  equal(requested.response_format.type, "json_object")
+  equal(provider_config.model, "gpt-4o-mini")
+end)
+
 
 if failures > 0 then
   vim.cmd("cquit " .. failures)

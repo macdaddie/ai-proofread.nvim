@@ -17,6 +17,17 @@ M.default_config = {
     preload_timeout_ms = 120000,
   },
 
+  -- Opt-in remote backend (OpenAI v1/chat/completions). Sends reviewed text
+  -- off the machine, so it is never the default. See docs/arch/adr.adoc.
+  openai = {
+    url = "https://api.openai.com",
+    model = "gpt-4o-mini",
+    temperature = 0,
+    timeout_ms = 120000,
+    api_key = nil,
+    api_key_env = "OPENAI_API_KEY",
+  },
+
   fm = {
     command = "fm",
     model = "system",
@@ -113,12 +124,14 @@ function M.validate(config)
   if config.backend
     and config.backend ~= "ollama"
     and config.backend ~= "fm"
+    and config.backend ~= "openai"
   then
-    return nil, "backend must be 'ollama' or 'fm'"
+    return nil, "backend must be 'ollama', 'fm' or 'openai'"
   end
 
   for _, section in ipairs({
     "ollama",
+    "openai",
     "fm",
     "filetypes",
     "checks",
@@ -162,6 +175,42 @@ function M.validate(config)
       and type(config.ollama.keep_alive) ~= "number"
     then
       return nil, "ollama.keep_alive must be a string or number"
+    end
+  end
+
+  if config.openai then
+    if config.openai.url
+      and (type(config.openai.url) ~= "string"
+        or not config.openai.url:match("^https?://[^/]+"))
+    then
+      return nil, "openai.url must be an http(s) URL"
+    end
+
+    if config.openai.model ~= nil
+      and (type(config.openai.model) ~= "string"
+        or config.openai.model == "")
+    then
+      return nil, "openai.model must be a non-empty string"
+    end
+
+    if config.openai.timeout_ms
+      and (type(config.openai.timeout_ms) ~= "number"
+        or config.openai.timeout_ms < 1000)
+    then
+      return nil, "openai.timeout_ms must be at least 1000ms"
+    end
+
+    if config.openai.api_key ~= nil
+      and type(config.openai.api_key) ~= "string"
+    then
+      return nil, "openai.api_key must be a string"
+    end
+
+    if config.openai.api_key_env ~= nil
+      and (type(config.openai.api_key_env) ~= "string"
+        or config.openai.api_key_env == "")
+    then
+      return nil, "openai.api_key_env must be a non-empty string"
     end
   end
 
