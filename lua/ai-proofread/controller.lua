@@ -2,6 +2,7 @@ local adapters = require("ai-proofread.adapters")
 local apply = require("ai-proofread.apply")
 local fm = require("ai-proofread.fm")
 local ollama = require("ai-proofread.ollama")
+local openai = require("ai-proofread.openai")
 local progress = require("ai-proofread.progress")
 local prompt = require("ai-proofread.prompt")
 local quickfix = require("ai-proofread.quickfix")
@@ -181,6 +182,19 @@ local function request_for(review, review_prompt, rewrite)
     return fm,
       review.config.fm,
       fm.build_request(review_prompt, prompt.system, request_schema)
+  end
+
+  if review.config.backend == "openai" then
+    local format = rewrite and schema.rewrite() or nil
+    return openai,
+      review.config.openai,
+      openai.build_request(
+        review.config.openai.model,
+        review_prompt,
+        prompt.system,
+        nil,
+        format
+      )
   end
 
   local format = rewrite and schema.rewrite() or nil

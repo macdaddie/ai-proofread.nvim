@@ -1,12 +1,17 @@
 local M = {}
 
 function M.check(config)
-  local provider = config.backend == "fm"
-      and require("ai-proofread.fm")
-    or require("ai-proofread.ollama")
-  local provider_config = config.backend == "fm"
-      and config.fm
-    or config.ollama
+  local provider, provider_config
+  if config.backend == "fm" then
+    provider = require("ai-proofread.fm")
+    provider_config = config.fm
+  elseif config.backend == "openai" then
+    provider = require("ai-proofread.openai")
+    provider_config = config.openai
+  else
+    provider = require("ai-proofread.ollama")
+    provider_config = config.ollama
+  end
   local ok, message = provider.check(provider_config)
   if ok then
     local suffix = ""

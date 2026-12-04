@@ -110,6 +110,13 @@ require("ai-proofread").setup({
     timeout_ms = 30000,
     chunk_size = 800,
   },
+  openai = {
+    url = "https://api.openai.com",
+    model = "gpt-4o-mini",
+    timeout_ms = 120000,
+    -- api_key = "sk-...",           -- prefer the env variable
+    api_key_env = "OPENAI_API_KEY",
+  },
   filetypes = {
     asciidoc = true,
     markdown = true,
@@ -226,6 +233,50 @@ quickfix.
 
 The first use of `fm` may require accepting Apple's terms
 through the `fm` command.
+
+`backend = "openai"` calls any server that exposes the OpenAI
+`v1/chat/completions` API:
+
+[source,lua]
+----
+require("ai-proofread").setup({
+  backend = "openai",
+  openai = {
+    url = "https://api.openai.com",
+    model = "gpt-4o-mini",
+    api_key_env = "OPENAI_API_KEY",
+  },
+})
+----
+
+`openai.url` may be a bare host, a versioned base ending in
+`/v1`, or a full `.../chat/completions` endpoint, so OpenAI
+compatible servers such as a local llama.cpp, vLLM or LM Studio
+instance work too. The API key is read from `openai.api_key`
+or, preferred, the environment variable named by
+`openai.api_key_env`. The key is passed to `curl` through a
+short-lived private config file, never as a command-line
+argument.
+
+The request is a `POST` to `v1/chat/completions` with
+`temperature: 0`, `stream: false`, and
+`response_format: { type = "json_object" }`. The schema shape
+is described in the system message and the proofread document
+is read from `choices[0].message.content`, which is decoded
+directly (no Ollama `response` envelope).
+
+[WARNING]
+====
+The `openai` backend sends the reviewed text to a remote
+server. The `ollama` and `fm` backends deliberately keep text
+on the local machine (the Ollama URL is forced to loopback).
+Choose `openai` only when off-device processing of your
+document is acceptable; it is never the default.
+====
+
+All backends use general and rewrite-retry schemas with the
+same deterministic source validation before findings reach
+quickfix.
 
 == Commands
 
